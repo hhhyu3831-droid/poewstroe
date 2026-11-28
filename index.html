@@ -825,183 +825,260 @@
     <!-- ========================================================================= -->
     <!-- JAVASCRIPT LOGIC (SUPABASE REAL-TIME + LOCALSTORAGE FALLBACK)          -->
     <!-- ========================================================================= -->
-    <script>
-        const SUPABASE_URL = "https://cidjcirhioxyemtekxrx.supabase.co";
-        const SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImNpZGpjaXJoaW94eWVtdGVreHJ4Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTU4Mzg2NjUsImV4cCI6MjExMTQxNDY2NX0.ccWXiab5wt2i1wvYmPaW29LogCINvzpultDiFEdYk6o";
-        const SUPABASE_TABLE = "store_data";
-        const SUPABASE_ROW_ID = "main";
+<script>
+    const SUPABASE_URL = "https://cidjcirhioxyemtekxrx.supabase.co";
+    const SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImNpZGpjaXJoaW94eWVtdGVreHJ4Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTU4Mzg2NjUsImV4cCI6MjExMTQxNDY2NX0.ccWXiab5wt2i1wvYmPaW29LogCINvzpultDiFEdYk6o";
+    const SUPABASE_TABLE = "store_data";
+    const SUPABASE_ROW_ID = "main";
 
-        const STORAGE_KEY = 'CLEAN_GAME_STORE_DB_V2';
-        const SESSION_KEY = 'CLEAN_GAME_STORE_SESSION_V2';
+    const STORAGE_KEY = 'CLEAN_GAME_STORE_DB_V2';
+    const SESSION_KEY = 'CLEAN_GAME_STORE_SESSION_V2';
 
-        // ข้อมูลเริ่มต้นแบบสะอาด (Clean State - ไม่มีหมวดหมู่ ไม่มีสินค้า ไม่มีโค้ดใดๆ ทั้งสิ้น)
-        const DEFAULT_DB = {
-            settings: {
-                storeName: 'GAME STORE',
-                logoUrl: '',
-                logoLink: '#',
-                themeColor: '#8b5cf6',
-                themeMode: 'dark',
-                webhookUrl: ''
-            },
-            users: [
-                {
-                    id: 'u_admin',
-                    username: 'admin',
-                    password: '16252',
-                    role: 'admin',
-                    points: 0,
-                    createdAt: new Date().toISOString()
-                }
-            ],
-            categories: [],
-            products: [],
-            redeemCodes: [],
-            purchases: [],
-            logs: []
+    const DEFAULT_DB = {
+        settings: {
+            storeName: 'GAME STORE',
+            logoUrl: '',
+            logoLink: '#',
+            themeColor: '#8b5cf6',
+            themeMode: 'dark',
+            webhookUrl: ''
+        },
+        users: [
+            {
+                id: 'u_admin',
+                username: 'admin',
+                password: '16252',
+                role: 'admin',
+                points: 0,
+                createdAt: new Date().toISOString()
+            }
+        ],
+        categories: [],
+        products: [],
+        redeemCodes: [],
+        purchases: [],
+        logs: []
+    };
+
+    let db = loadLocalDatabase();
+    let currentUser = loadSession();
+    let selectedCategoryFilter = 'all';
+
+    let wheelDraftSlices = [];
+    let activeWheelProduct = null;
+    let currentWheelAngle = 0;
+    let isWheelSpinning = false;
+
+    let supabaseClient = null;
+    let isOnlineMode = false;
+    let isApplyingRemoteSnapshot = false;
+
+    function updateSyncStatusUI(status) {
+        const badge = document.getElementById('online-sync-badge');
+        const dot = document.getElementById('online-sync-dot');
+        const text = document.getElementById('online-sync-text');
+        if (!badge || !dot || !text) return;
+
+        if (status === 'online') {
+            badge.className = 'cursor-pointer inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30';
+            dot.className = 'w-1.5 h-1.5 rounded-full bg-emerald-400';
+            text.textContent = 'ออนไลน์ Real-time';
+        } else if (status === 'syncing') {
+            badge.className = 'cursor-pointer inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-sky-500/20 text-sky-300 border border-sky-500/30';
+            dot.className = 'w-1.5 h-1.5 rounded-full bg-sky-400 animate-ping';
+            text.textContent = 'กำลังซิงก์...';
+        } else {
+            badge.className = 'cursor-pointer inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-amber-500/20 text-amber-300 border border-amber-500/30';
+            dot.className = 'w-1.5 h-1.5 rounded-full bg-amber-400';
+            text.textContent = 'โหมดสำรองในเครื่อง';
+        }
+    }
+
+    function normalizeDbStructure(rawData) {
+        const base = JSON.parse(JSON.stringify(DEFAULT_DB));
+        if (!rawData || typeof rawData !== 'object') return base;
+        const merged = {
+            ...base,
+            ...rawData,
+            settings: { ...base.settings, ...(rawData.settings || {}) },
+            users: Array.isArray(rawData.users) && rawData.users.length > 0 ? rawData.users : base.users,
+            categories: Array.isArray(rawData.categories) ? rawData.categories : [],
+            products: Array.isArray(rawData.products) ? rawData.products : [],
+            redeemCodes: Array.isArray(rawData.redeemCodes) ? rawData.redeemCodes : [],
+            purchases: Array.isArray(rawData.purchases) ? rawData.purchases : [],
+            logs: Array.isArray(rawData.logs) ? rawData.logs : []
         };
+        if (!merged.users.some(u => u.id === 'u_admin' || u.role === 'admin')) {
+            merged.users.unshift(base.users[0]);
+        }
+        return merged;
+    }
 
-        let db = loadLocalDatabase();
-        let currentUser = loadSession();
-        let selectedCategoryFilter = 'all';
-
-        let wheelDraftSlices = [];
-        let activeWheelProduct = null;
-        let currentWheelAngle = 0;
-        let isWheelSpinning = false;
-
-        let supabaseClient = null;
-        let isOnlineMode = false;
-        let isApplyingRemoteSnapshot = false;
-
-        function updateSyncStatusUI(status) {
-            const badge = document.getElementById('online-sync-badge');
-            const dot = document.getElementById('online-sync-dot');
-            const text = document.getElementById('online-sync-text');
-            if (!badge || !dot || !text) return;
-
-            if (status === 'online') {
-                badge.className = 'cursor-pointer inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30';
-                dot.className = 'w-1.5 h-1.5 rounded-full bg-emerald-400';
-                text.textContent = 'ออนไลน์ Real-time';
-            } else if (status === 'syncing') {
-                badge.className = 'cursor-pointer inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-sky-500/20 text-sky-300 border border-sky-500/30';
-                dot.className = 'w-1.5 h-1.5 rounded-full bg-sky-400 animate-ping';
-                text.textContent = 'กำลังซิงก์...';
+    function rerenderAllActiveViews() {
+        applyThemeAndSettings();
+        if (currentUser) {
+            const updatedUser = db.users.find(u => u.id === currentUser.id);
+            if (updatedUser) {
+                currentUser = updatedUser;
             } else {
-                badge.className = 'cursor-pointer inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-amber-500/20 text-amber-300 border border-amber-500/30';
-                dot.className = 'w-1.5 h-1.5 rounded-full bg-amber-400';
-                text.textContent = 'โหมดสำรองในเครื่อง';
+                saveSession(null);
             }
         }
-
-        function normalizeDbStructure(rawData) {
-            const base = JSON.parse(JSON.stringify(DEFAULT_DB));
-            if (!rawData || typeof rawData !== 'object') return base;
-            const merged = {
-                ...base,
-                ...rawData,
-                settings: { ...base.settings, ...(rawData.settings || {}) },
-                users: Array.isArray(rawData.users) && rawData.users.length > 0 ? rawData.users : base.users,
-                categories: Array.isArray(rawData.categories) ? rawData.categories : [],
-                products: Array.isArray(rawData.products) ? rawData.products : [],
-                redeemCodes: Array.isArray(rawData.redeemCodes) ? rawData.redeemCodes : [],
-                purchases: Array.isArray(rawData.purchases) ? rawData.purchases : [],
-                logs: Array.isArray(rawData.logs) ? rawData.logs : []
-            };
-            if (!merged.users.some(u => u.id === 'u_admin' || u.role === 'admin')) {
-                merged.users.unshift(base.users[0]);
-            }
-            return merged;
+        updateAuthUI();
+        syncProductCategoryDropdown();
+        renderStoreCategories();
+        renderStoreProducts();
+        renderPurchaseHistory();
+        if (document.getElementById('page-admin') && !document.getElementById('page-admin').classList.contains('hidden')) {
+            refreshAdminAllViews();
         }
-
-        function rerenderAllActiveViews() {
-            applyThemeAndSettings();
-            if (currentUser) {
-                const updatedUser = db.users.find(u => u.id === currentUser.id);
-                if (updatedUser) {
-                    currentUser = updatedUser;
-                } else {
-                    saveSession(null);
-                }
-            }
-            updateAuthUI();
-            syncProductCategoryDropdown();
-            renderStoreCategories();
-            renderStoreProducts();
-            renderPurchaseHistory();
-            if (document.getElementById('page-admin') && !document.getElementById('page-admin').classList.contains('hidden')) {
-                refreshAdminAllViews();
-            }
-            if (activeWheelProduct && !isWheelSpinning) {
-                const freshWheel = db.products.find(p => p.id === activeWheelProduct.id && p.type === 'wheel');
-                if (freshWheel) {
-                    activeWheelProduct = freshWheel;
-                    refreshWheelModalState();
-                    drawGachaWheel(currentWheelAngle);
-                }
+        if (activeWheelProduct && !isWheelSpinning) {
+            const freshWheel = db.products.find(p => p.id === activeWheelProduct.id && p.type === 'wheel');
+            if (freshWheel) {
+                activeWheelProduct = freshWheel;
+                refreshWheelModalState();
+                drawGachaWheel(currentWheelAngle);
             }
         }
+    }
 
-        function applyRemotePayload(payloadData) {
-            if (!payloadData || typeof payloadData !== 'object') return;
+    function applyRemotePayload(payloadData) {
+        if (!payloadData || typeof payloadData !== 'object') return;
+        try {
+            isApplyingRemoteSnapshot = true;
+            db = normalizeDbStructure(payloadData);
             try {
-                isApplyingRemoteSnapshot = true;
-                db = normalizeDbStructure(payloadData);
-                try {
-                    localStorage.setItem(STORAGE_KEY, JSON.stringify(db));
-                } catch (e) {}
-                rerenderAllActiveViews();
-                updateSyncStatusUI('online');
-            } finally {
-                isApplyingRemoteSnapshot = false;
-            }
+                localStorage.setItem(STORAGE_KEY, JSON.stringify(db));
+            } catch (e) {}
+            rerenderAllActiveViews();
+            updateSyncStatusUI('online');
+        } finally {
+            isApplyingRemoteSnapshot = false;
         }
+    }
 
-        async function pushToSupabase(normalizedData) {
-            if (!supabaseClient) return false;
-            updateSyncStatusUI('syncing');
+    async function pushToSupabase(normalizedData) {
+        if (!supabaseClient) return false;
+        updateSyncStatusUI('syncing');
+        try {
             const { error } = await supabaseClient
                 .from(SUPABASE_TABLE)
                 .upsert({ id: SUPABASE_ROW_ID, data: normalizedData }, { onConflict: 'id' });
 
             if (error) {
                 console.error('Supabase upsert error:', error);
-                updateSyncStatusUI('offline');
+                updateSyncStatusUI(isOnlineMode ? 'online' : 'offline');
                 return false;
             }
             isOnlineMode = true;
             updateSyncStatusUI('online');
             return true;
+        } catch (err) {
+            console.error('Supabase push exception:', err);
+            updateSyncStatusUI(isOnlineMode ? 'online' : 'offline');
+            return false;
+        }
+    }
+
+    async function forceSyncSupabase() {
+        if (!supabaseClient) {
+            await initSupabaseSync();
+            return;
+        }
+        updateSyncStatusUI('syncing');
+        try {
+            const { data, error } = await supabaseClient
+                .from(SUPABASE_TABLE)
+                .select('data')
+                .eq('id', SUPABASE_ROW_ID)
+                .maybeSingle();
+
+            if (error) throw error;
+            if (data && data.data) {
+                applyRemotePayload(data.data);
+                isOnlineMode = true;
+                updateSyncStatusUI('online');
+                showToast('ซิงก์ข้อมูลจาก Supabase ล่าสุดแล้ว', 'success');
+            } else {
+                const ok = await pushToSupabase(normalizeDbStructure(db));
+                if (ok) showToast('เชื่อมต่อ Supabase สำเร็จ', 'success');
+            }
+        } catch (err) {
+            console.error('Force sync error:', err);
+            isOnlineMode = false;
+            updateSyncStatusUI('offline');
+            showToast('เชื่อมต่อ Supabase ไม่สำเร็จ ใช้ข้อมูลในเครื่องชั่วคราว', 'warning');
+        }
+    }
+
+    async function initSupabaseSync() {
+        updateSyncStatusUI('syncing');
+
+        if (!window.supabase || !window.supabase.createClient) {
+            for (let i = 0; i < 20; i++) {
+                await new Promise(r => setTimeout(r, 150));
+                if (window.supabase && window.supabase.createClient) break;
+            }
         }
 
-        async function forceSyncSupabase() {
-            if (!supabaseClient) {
-                initSupabaseSync();
-                return;
-            }
-            updateSyncStatusUI('syncing');
-            try {
-                const { data, error } = await supabaseClient
-                    .from(SUPABASE_TABLE)
-                    .select('data')
-                    .eq('id', SUPABASE_ROW_ID)
-                    .maybeSingle();
-
-                if (error) throw error;
-                if (data && data.data) {
-                    applyRemotePayload(data.data);
-                    showToast('ซิงก์ข้อมูลจาก Supabase ล่าสุดแล้ว', 'success');
-                } else {
-                    await pushToSupabase(normalizeDbStructure(db));
-                    showToast('เชื่อมต่อ Supabase สำเร็จ', 'success');
-                }
-            } catch (err) {
-                console.error('Force sync error:', err);
-                updateSyncStatusUI('offline');
-                showToast('เชื่อมต่อ Supabase ไม่สำเร็จ ใช้ข้อมูลในเครื่องชั่วคราว', 'warning');
-            }
+        if (!window.supabase || !window.supabase.createClient || !SUPABASE_URL || !SUPABASE_ANON_KEY) {
+            isOnlineMode = false;
+            updateSyncStatusUI('offline');
+            return;
         }
+
+        try {
+            supabaseClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
+                auth: { persistSession: false, autoRefreshToken: false }
+            });
+
+            const { data, error } = await supabaseClient
+                .from(SUPABASE_TABLE)
+                .select('data')
+                .eq('id', SUPABASE_ROW_ID)
+                .maybeSingle();
+
+            if (error) throw error;
+
+            if (data && data.data) {
+                applyRemotePayload(data.data);
+            } else {
+                await pushToSupabase(normalizeDbStructure(db));
+            }
+
+            isOnlineMode = true;
+            updateSyncStatusUI('online');
+
+            supabaseClient
+                .channel('store_data_realtime_' + SUPABASE_ROW_ID)
+                .on(
+                    'postgres_changes',
+                    {
+                        event: '*',
+                        schema: 'public',
+                        table: SUPABASE_TABLE,
+                        filter: `id=eq.${SUPABASE_ROW_ID}`
+                    },
+                    (payload) => {
+                        const nextData = payload && payload.new ? payload.new.data : null;
+                        if (nextData) {
+                            applyRemotePayload(nextData);
+                        }
+                    }
+                )
+                .subscribe((status) => {
+                    if (status === 'SUBSCRIBED') {
+                        isOnlineMode = true;
+                        updateSyncStatusUI('online');
+                    }
+                });
+        } catch (err) {
+            console.error('Supabase initialization error:', err);
+            isOnlineMode = false;
+            updateSyncStatusUI('offline');
+        }
+    }
+
 
         async function initSupabaseSync() {
             if (!window.supabase || !SUPABASE_URL || !SUPABASE_ANON_KEY) {
